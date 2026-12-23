@@ -1,0 +1,30 @@
+# Push a tag like v0.2.0 (matching Cargo.toml's version) to publish a
+# release. Installed apps pick it up within a week (or on "Check now").
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --release --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          Compress-Archive -Path target/release/whatsapp-mcp.exe `
+            -DestinationPath whatsapp-mcp-x86_64-pc-windows-msvc.zip
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create ${{ github.ref_name }} whatsapp-mcp-x86_64-pc-windows-msvc.zip --title ${{ github.ref_name }} --generate-notes

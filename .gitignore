@@ -1,0 +1,9 @@
+# Build output
+/target/
+*.exe
+
+# Personal data and logs (the app keeps these in %APPDATA%\WhatsAppMCP)
+*.db
+*.db-*
+*.log
+config.json
