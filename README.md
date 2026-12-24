@@ -4,7 +4,7 @@
 
 # WhatsApp MCP
 
-**Give any AI agent your WhatsApp, from one small Windows app.**
+**Your AI just got WhatsApp. It works on your PC, you text it from anywhere.**
 
 [![Release](https://img.shields.io/github/v/release/Johnny456654z/whatsapp-mcp?color=25D366&label=release)](https://github.com/Johnny456654z/whatsapp-mcp/releases/latest)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-128C7E)
