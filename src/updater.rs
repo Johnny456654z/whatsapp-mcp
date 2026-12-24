@@ -16,15 +16,25 @@ const CHECK_EVERY: chrono::Duration = chrono::Duration::days(7);
 /// How often the background thread wakes to see whether a check is due.
 const WAKE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// Keep these short: the settings row shows the version in front of them and
+/// has room for about 35 letters in all.
 fn set_info(shared: &Shared, text: impl Into<String>) {
     *shared.update_info.lock().unwrap() = text.into();
     shared.repaint();
+}
+
+fn show_next_check(shared: &Shared, last: chrono::DateTime<Utc>) {
+    let next = (last + CHECK_EVERY).with_timezone(&chrono::Local);
+    set_info(shared, format!("Next check {}", next.format("%-d %b")));
 }
 
 /// Background thread: checks on start-up if the last check is a week old,
 /// then re-checks every few hours whether another week has passed.
 pub fn spawn_weekly(shared: Arc<Shared>) {
     std::thread::spawn(move || {
+        if let Some(t) = Config::load().last_update_check.filter(|t| Utc::now() - *t < CHECK_EVERY) {
+            show_next_check(&shared, t);
+        }
         // Let the app settle (and WhatsApp connect) first.
         std::thread::sleep(Duration::from_secs(30));
         loop {
@@ -37,11 +47,7 @@ pub fn spawn_weekly(shared: Arc<Shared>) {
             } else if due {
                 run_check(&shared);
             } else if let Some(t) = cfg.last_update_check {
-                let next = (t + CHECK_EVERY).with_timezone(&chrono::Local);
-                set_info(
-                    &shared,
-                    format!("Up to date (v{}). Next check {}", env!("CARGO_PKG_VERSION"), next.format("%d %b")),
-                );
+                show_next_check(&shared, t);
             }
             std::thread::sleep(WAKE_EVERY);
         }
@@ -60,7 +66,7 @@ pub fn check_now(shared: Arc<Shared>) {
 }
 
 fn run_check(shared: &Arc<Shared>) {
-    set_info(shared, "Checking for updates…");
+    set_info(shared, "Checking…");
     let result = self_update::backends::github::Update::configure()
         .repo_owner(config::UPDATE_REPO_OWNER)
         .repo_name(config::UPDATE_REPO_NAME)
@@ -82,17 +88,17 @@ fn run_check(shared: &Arc<Shared>) {
             let v = status.version().trim_start_matches('v').to_string();
             if status.is_updated() {
                 info!("updated to {v}");
-                set_info(shared, format!("Updated to v{v}. Restarting…"));
+                set_info(shared, format!("Updated to v{v}"));
                 restart(shared);
             } else {
                 info!("no update: latest is {v}");
-                set_info(shared, format!("Up to date (v{v})"));
+                set_info(shared, "Up to date");
             }
         }
         Err(e) => {
             // Leave last_update_check alone so the next wake retries.
             warn!("update check failed: {e}");
-            set_info(shared, format!("Update check failed: {e}"));
+            set_info(shared, "Couldn't check, try again");
         }
     }
 }
