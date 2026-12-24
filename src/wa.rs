@@ -11,7 +11,7 @@ use whatsapp_rust::waproto::whatsapp::device_props::PlatformType;
 
 use crate::config;
 use crate::inbox::{self, Inbox};
-use crate::store::{NewMessage, Store};
+use crate::store::{NewMessage, Store, change};
 
 /// What the status light shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,8 +77,8 @@ impl Shared {
             mcp: Mutex::new(McpStatus::Starting),
             update_info: Mutex::new(String::new()),
             recipient: Mutex::new(config::Config::load().recipient.filter(|d| crate::phone::is_valid(d))),
+            inbox: Inbox::open(store.clone()),
             store,
-            inbox: Inbox::default(),
             cmd,
         }
     }
@@ -340,6 +340,13 @@ pub fn save_inbound(store: &Store, message: &wa::Message, info: &MessageInfo) {
     let chat = src.chat.to_non_ad_string();
     let sender = src.sender.to_non_ad_string();
     let sender_alt = src.sender_alt.as_ref().map(|j| j.to_non_ad_string());
+    if let Some(change) = change(message) {
+        let mut who = store.linked_jids(&sender);
+        who.extend(sender_alt);
+        who.push(sender);
+        store.apply(&change, &who, src.is_from_me);
+        return;
+    }
     store.insert_message(&NewMessage {
         chat_jid: &chat,
         id: info.id.as_str(),

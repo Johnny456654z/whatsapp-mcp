@@ -112,6 +112,8 @@ struct SendTextArgs {
     /// Recipient: phone number (international format), user JID or group JID.
     to: String,
     text: String,
+    /// Id of a message in this chat to answer, like swiping on it (optional).
+    reply_to: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -297,6 +299,22 @@ impl WaMcp {
         Ok(format!("Sent. message_id={} chat={}", res.message_id.as_str(), res.to))
     }
 
+    /// What makes a message an answer to message `id` of `chat`.
+    fn quote(&self, chat: &str, id: &str) -> Result<wa::ContextInfo, String> {
+        let store = &self.shared.store;
+        // The same chat can be stored under the number and under the private id.
+        let mut chats = store.linked_jids(chat);
+        chats.push(chat.to_string());
+        chats.extend(self.shared.inbox.chat_of(id));
+        let (msg, sender, from_me, _) = chats
+            .iter()
+            .find_map(|c| store.raw_message(c, id))
+            .ok_or_else(|| format!("No message {id} in this chat, or it was deleted. Send it without reply_to."))?;
+        let me = self.shared.me.lock().unwrap().clone();
+        let author = if from_me { me.ok_or("Not linked yet.")? } else { sender };
+        Ok(whatsapp_rust::wacore::proto_helpers::build_quote_context(id, author, &msg))
+    }
+
     /// Look up a stored message and build what's needed to target it.
     fn stored(&self, chat: &str, id: &str) -> Result<(Jid, wa::Message, Option<Jid>, bool, i64), String> {
         let chat_jid = parse_jid(chat)?;
@@ -381,7 +399,13 @@ impl WaMcp {
 
     #[tool(description = "Send a text message to a person (phone number or JID) or a group JID.")]
     async fn send_text(&self, Parameters(a): Parameters<SendTextArgs>) -> ToolResult {
-        self.send(&a.to, wa::Message::text(a.text)).await
+        let Some(id) = a.reply_to else {
+            return self.send(&a.to, wa::Message::text(a.text)).await;
+        };
+        let jid = parse_jid(&a.to)?;
+        self.allowed(&jid)?;
+        let quote = self.quote(&jid.to_non_ad_string(), &id)?;
+        self.send(&a.to, wa::Message::text_with_context(a.text, quote)).await
     }
 
     #[tool(description = "Send a local file as an image, video, audio, voice note or document (picked from the extension unless send_as is given).")]
@@ -469,9 +493,10 @@ impl WaMcp {
         let id = MessageId::new(&a.message_id).map_err(err)?;
         let target = MessageRef::new(&chat, id, None, true).map_err(err)?;
         client
-            .edit_message(EditRequest::new(target, wa::Message::text(a.new_text)))
+            .edit_message(EditRequest::new(target, wa::Message::text(a.new_text.clone())))
             .await
             .map_err(err)?;
+        self.shared.store.apply(&crate::store::Change::Edit(&a.message_id, Some(a.new_text)), &[], true);
         Ok("Message edited.".into())
     }
 

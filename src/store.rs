@@ -5,7 +5,8 @@
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use whatsapp_rust::waproto::whatsapp::message::protocol_message::Type;
 use whatsapp_rust::prelude::*;
 
 pub struct Store {
@@ -33,6 +34,21 @@ pub struct MessageRow {
     pub time: String,
     pub kind: String,
     pub text: Option<String>,
+    /// The text was changed after it was sent; this is the new one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyTo>,
+}
+
+/// The message that another one answers (swiped on) or reacts to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReplyTo {
+    pub id: String,
+    /// Whether the linked account sent it. Unknown if it isn't in the history.
+    pub from_me: Option<bool>,
+    pub kind: Option<String>,
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +69,32 @@ pub struct NewMessage<'a> {
     pub ts: i64,
     pub push_name: Option<&'a str>,
     pub message: &'a wa::Message,
+}
+
+/// The id of the message this one answers or reacts to, and the copy of it
+/// that came along, if any.
+fn target(msg: &wa::Message) -> Option<(&str, Option<&wa::Message>)> {
+    if let Some(r) = msg.get_base_message().reaction_message.as_option() {
+        return Some((r.key.id.as_deref()?, None));
+    }
+    let context = msg.context_info()?;
+    Some((context.stanza_id.as_deref()?, context.quoted_message.as_option()))
+}
+
+/// What a message does to an earlier one, by that one's id.
+pub enum Change<'a> {
+    Edit(&'a str, Option<String>),
+    Delete(&'a str),
+}
+
+pub fn change(msg: &wa::Message) -> Option<Change<'_>> {
+    let p = msg.protocol_message.as_option()?;
+    let id = p.key.as_option()?.id.as_deref()?;
+    match p.r#type? {
+        Type::MESSAGE_EDIT => Some(Change::Edit(id, describe(p.edited_message.as_option()?).1)),
+        Type::REVOKE => Some(Change::Delete(id)),
+        _ => None,
+    }
 }
 
 fn fmt_ts(ts: i64) -> String {
@@ -127,8 +169,13 @@ impl Store {
                 PRIMARY KEY(chat_jid, id));
              CREATE INDEX IF NOT EXISTS messages_ts ON messages(chat_jid, ts);
              CREATE TABLE IF NOT EXISTS contacts(
-                jid TEXT PRIMARY KEY, name TEXT, push_name TEXT, alt_jid TEXT);",
+                jid TEXT PRIMARY KEY, name TEXT, push_name TEXT, alt_jid TEXT);
+             CREATE TABLE IF NOT EXISTS inbox(n INTEGER PRIMARY KEY, stanza TEXT NOT NULL, line TEXT NOT NULL);",
         )?;
+        // Added in 0.1.6.
+        if conn.prepare("SELECT edited FROM messages").is_err() {
+            conn.execute_batch("ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -149,7 +196,8 @@ impl Store {
         let _ = c.execute(
             "INSERT INTO messages(chat_jid,id,sender,sender_alt,from_me,ts,push_name,kind,text,raw)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-             ON CONFLICT(chat_jid,id) DO UPDATE SET kind=excluded.kind, text=excluded.text, raw=excluded.raw",
+             ON CONFLICT(chat_jid,id) DO UPDATE SET kind=excluded.kind, text=excluded.text, raw=excluded.raw
+               WHERE edited=0 AND kind<>'deleted'",
             params![m.chat_jid, m.id, m.sender, m.sender_alt, m.from_me, m.ts, m.push_name, kind, text, raw],
         );
         let _ = c.execute(
@@ -167,6 +215,62 @@ impl Store {
                 params![m.sender, name, m.sender_alt],
             );
         }
+    }
+
+    /// Whether one of `who` (or this account, with `from_me`) wrote message
+    /// `id`. `None` if it isn't in the history.
+    pub fn wrote(&self, id: &str, who: &[String], from_me: bool) -> Option<bool> {
+        let (all, theirs): (i64, i64) = self
+            .conn()
+            .query_row(
+                &format!("SELECT COUNT(*), COALESCE(SUM({}),0) FROM messages WHERE id=?1", Self::WROTE),
+                params![id, from_me, serde_json::json!(who).to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()?;
+        (all > 0).then_some(theirs > 0)
+    }
+
+    /// The library can't know who wrote the earlier message, so that is
+    /// checked here: only its author may edit or delete it.
+    const WROTE: &'static str = "from_me=?2 AND (?2 OR sender IN (SELECT value FROM json_each(?3))
+        OR COALESCE(sender_alt,'') IN (SELECT value FROM json_each(?3)))";
+
+    pub fn apply(&self, change: &Change<'_>, who: &[String], from_me: bool) {
+        let who = serde_json::json!(who).to_string();
+        let c = self.conn();
+        let _ = match change {
+            Change::Edit(id, text) => c.execute(
+                &format!("UPDATE messages SET text=?4, edited=1 WHERE id=?1 AND kind<>'deleted' AND {}", Self::WROTE),
+                params![id, from_me, who, text],
+            ),
+            Change::Delete(id) => c.execute(
+                &format!("UPDATE messages SET kind='deleted', text=NULL, raw=NULL WHERE id=?1 AND {}", Self::WROTE),
+                params![id, from_me, who],
+            ),
+        };
+    }
+
+    /// The waiting list of [`crate::inbox`], oldest first.
+    pub fn inbox(&self) -> Vec<(i64, String, String)> {
+        let c = self.conn();
+        let Ok(mut stmt) = c.prepare("SELECT n, stanza, line FROM inbox ORDER BY n") else {
+            return vec![];
+        };
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn save_inbox(&self, n: i64, stanza: &str, line: &str) {
+        let _ = self
+            .conn()
+            .execute("INSERT OR REPLACE INTO inbox(n,stanza,line) VALUES(?1,?2,?3)", params![n, stanza, line]);
+    }
+
+    /// Drops everything before number `n`.
+    pub fn trim_inbox(&self, n: i64) {
+        let _ = self.conn().execute("DELETE FROM inbox WHERE n<?1", params![n]);
     }
 
     pub fn upsert_chat(&self, jid: &str, name: Option<&str>, last_ts: Option<i64>, unread: Option<i64>, archived: Option<bool>) {
@@ -249,8 +353,8 @@ impl Store {
         let Ok(mut stmt) = c.prepare(sql) else {
             return vec![];
         };
-        stmt.query_map(p, |r| {
-            Ok(MessageRow {
+        let rows: Vec<(MessageRow, Option<Vec<u8>>)> = stmt.query_map(p, |r| {
+            Ok((MessageRow {
                 chat_jid: r.get(0)?,
                 id: r.get(1)?,
                 sender: r.get(2)?,
@@ -259,16 +363,51 @@ impl Store {
                 time: fmt_ts(r.get(5)?),
                 kind: r.get(6)?,
                 text: r.get(7)?,
-            })
+                edited: r.get::<_, i64>(9)? != 0,
+                reply_to: None,
+            }, r.get(8)?))
         })
         .map(|rows| rows.flatten().collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+        rows.into_iter()
+            .map(|(mut row, raw)| {
+                let msg = raw.and_then(|raw| wa::Message::decode_from_slice(&raw).ok());
+                row.reply_to = msg.and_then(|m| Self::find_target(&c, &m));
+                row
+            })
+            .collect()
+    }
+
+    /// Which message `msg` answers or reacts to. Our own copy comes first: it
+    /// also says who sent it.
+    pub fn reply_to(&self, msg: &wa::Message) -> Option<ReplyTo> {
+        Self::find_target(&self.conn(), msg)
+    }
+
+    fn find_target(c: &Connection, msg: &wa::Message) -> Option<ReplyTo> {
+        let (id, copy) = target(msg)?;
+        // By id alone: a chat can be stored under its number and its private id.
+        let known = c
+            .query_row("SELECT from_me, kind, text FROM messages WHERE id=?1 LIMIT 1", params![id], |r| {
+                Ok((r.get::<_, i64>(0)? != 0, r.get(1)?, r.get(2)?))
+            })
+            .optional()
+            .ok()
+            .flatten();
+        let (from_me, kind, text) = match known {
+            Some((from_me, kind, text)) => (Some(from_me), Some(kind), text),
+            None => match copy.map(describe) {
+                Some((kind, text)) => (None, Some(kind.to_string()), text),
+                None => (None, None, None),
+            },
+        };
+        Some(ReplyTo { id: id.to_string(), from_me, kind, text })
     }
 
     const MSG_COLS: &'static str = "m.chat_jid, m.id, m.sender,
         COALESCE((SELECT COALESCE(ct.name, ct.push_name) FROM contacts ct
                   WHERE ct.jid=m.sender OR ct.alt_jid=m.sender OR ct.jid=m.sender_alt LIMIT 1), m.push_name),
-        m.from_me, m.ts, m.kind, m.text";
+        m.from_me, m.ts, m.kind, m.text, m.raw, m.edited";
 
     /// Newest-last page of a chat. `before_ts` pages further back.
     pub fn get_messages(&self, chat_jid: &str, limit: i64, before_ts: Option<i64>) -> Vec<MessageRow> {
@@ -329,18 +468,26 @@ impl Store {
 
     /// The stored message (decoded proto), its sender and from_me flag.
     pub fn raw_message(&self, chat_jid: &str, id: &str) -> Option<(wa::Message, String, bool, i64)> {
-        let row: Option<(Vec<u8>, String, i64, i64)> = self
+        type Row = (Vec<u8>, String, i64, i64, Option<String>);
+        let row: Option<Row> = self
             .conn()
             .query_row(
-                "SELECT raw, sender, from_me, ts FROM messages WHERE chat_jid=?1 AND id=?2",
+                "SELECT raw, sender, from_me, ts, CASE WHEN edited THEN text END FROM messages WHERE chat_jid=?1 AND id=?2",
                 params![chat_jid, id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .ok()
             .flatten();
-        let (raw, sender, from_me, ts) = row?;
-        let msg = wa::Message::decode_from_slice(&raw).ok()?;
+        let (raw, sender, from_me, ts, edited) = row?;
+        let mut msg = wa::Message::decode_from_slice(&raw).ok()?;
+        // What was received stays as it was; an edit is put on top.
+        if let Some(text) = edited.filter(|_| describe(&msg).0 == "text") {
+            msg = match msg.context_info().cloned() {
+                Some(context) => wa::Message::text_with_context(text, context),
+                None => wa::Message::text(text),
+            };
+        }
         Some((msg, sender, from_me != 0, ts))
     }
 
