@@ -96,18 +96,6 @@ struct SearchContactsArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct PhonesArgs {
-    /// Phone numbers in international format, e.g. ["+447700900123"].
-    phones: Vec<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct JidsArgs {
-    /// JIDs or phone numbers.
-    jids: Vec<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
 struct SendTextArgs {
     /// The chosen number, in international format.
     to: String,
@@ -138,16 +126,6 @@ struct SendLocationArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct SendPollArgs {
-    /// The chosen number, in international format.
-    to: String,
-    question: String,
-    options: Vec<String>,
-    /// How many options a voter may pick (default 1).
-    selectable_count: Option<u32>,
-}
-
-#[derive(Deserialize, JsonSchema)]
 struct MessageArgs {
     /// The message's chat: its jid or phone number.
     chat: String,
@@ -165,20 +143,20 @@ struct ReactArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct OwnMessageArgs {
+    /// The chosen number, or the message's chat.
+    chat: String,
+    /// Id of a message you sent.
+    message_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct EditArgs {
     /// The chosen number, or the message's chat.
     chat: String,
     /// Id of a message you sent.
     message_id: String,
     new_text: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct DeleteArgs {
-    chat: String,
-    message_id: String,
-    /// true = delete for everyone (only your own recent messages); false = delete just for you.
-    for_everyone: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -190,63 +168,11 @@ struct ForwardArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct ChatArgs {
-    chat: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ChatFlagArgs {
-    chat: String,
-    /// true to turn on (archive / pin / mark read), false to undo.
-    value: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct MuteArgs {
-    chat: String,
-    /// false to unmute.
-    mute: bool,
-    /// Mute for this many hours; omit to mute indefinitely.
-    hours: Option<u32>,
-}
-
-#[derive(Deserialize, JsonSchema)]
 struct TypingArgs {
     /// The chosen number, in international format.
     chat: String,
     /// "typing", "recording" or "paused".
     state: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct PresenceArgs {
-    /// true = show online, false = offline.
-    online: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct GroupArgs {
-    /// Group JID (ends in @g.us).
-    group: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct InviteLinkArgs {
-    group: String,
-    /// true to revoke the old link and make a new one.
-    reset: Option<bool>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct BlockArgs {
-    contact: String,
-    /// true to block, false to unblock.
-    block: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct TextArgs {
-    text: String,
 }
 
 impl WaMcp {
@@ -313,10 +239,10 @@ impl WaMcp {
         format!(
             "Tools for the user's linked WhatsApp account. Chats and messages come from a local history the app keeps. \
              {lock} The user may switch it later; get_status always shows the current one. \
-             Nothing can be sent, forwarded, edited or deleted for everyone in any other chat or group: the server refuses it. A group \
-             can only be left or given a new invite link. If the user asks to message anyone else, tell them they can switch the number \
-             in the app's settings; don't change it for them and don't look for a workaround. Reading chats is not limited. Ask the user before sending, deleting, or changing anything on \
-             their account unless they already told you exactly what to send. Read this again at any time with get_guide.\n\n{}",
+             You can read every chat, but only write to that number: the server refuses to send, forward, react, edit or delete \
+             anywhere else, and nothing else on the account can be changed. If the user asks to message anyone else, tell them they \
+             can switch the number in the app's settings; don't change it for them and don't look for a workaround. Ask the user \
+             before you send, edit or delete anything, unless they already told you exactly what to do. Read this again at any time with get_guide.\n\n{}",
             crate::inbox::guide(self.port())
         )
     }
@@ -411,22 +337,6 @@ impl WaMcp {
         json(&self.shared.store.search_contacts(&a.query, a.limit.unwrap_or(50)))
     }
 
-    #[tool(description = "Check which phone numbers have WhatsApp accounts.")]
-    async fn check_whatsapp_numbers(&self, Parameters(a): Parameters<PhonesArgs>) -> ToolResult {
-        let client = self.client()?;
-        let jids = a.phones.iter().map(|p| parse_jid(p)).collect::<Result<Vec<_>, _>>()?;
-        let res = client.contacts().is_on_whatsapp(&jids).await.map_err(err)?;
-        Ok(format!("{res:#?}"))
-    }
-
-    #[tool(description = "Get profile info (about text, verified name, etc.) for contacts.")]
-    async fn get_user_info(&self, Parameters(a): Parameters<JidsArgs>) -> ToolResult {
-        let client = self.client()?;
-        let jids = a.jids.iter().map(|p| parse_jid(p)).collect::<Result<Vec<_>, _>>()?;
-        let res = client.contacts().get_user_info(&jids).await.map_err(err)?;
-        Ok(format!("{res:#?}"))
-    }
-
     #[tool(description = "Send a text message to the number chosen in the app. Give reply_to to answer one message, like swiping on it.")]
     async fn send_text(&self, Parameters(a): Parameters<SendTextArgs>) -> ToolResult {
         let Some(id) = a.reply_to else {
@@ -470,19 +380,6 @@ impl WaMcp {
         let mut m = wa::Message::default();
         m.location_message = MessageField::some(loc);
         self.send(&a.to, m).await
-    }
-
-    #[tool(description = "Send a poll to the chosen number.")]
-    async fn send_poll(&self, Parameters(a): Parameters<SendPollArgs>) -> ToolResult {
-        let jid = parse_jid(&a.to)?;
-        self.allowed(&jid)?;
-        let client = self.client()?;
-        let poll = client
-            .polls()
-            .create(jid, &a.question, &a.options, a.selectable_count.unwrap_or(1))
-            .await
-            .map_err(err)?;
-        Ok(format!("Poll sent: {poll:?}"))
     }
 
     #[tool(description = "Download the photo/video/audio/document/sticker of a message to disk and return the file path.")]
@@ -530,24 +427,17 @@ impl WaMcp {
         Ok("Message edited.".into())
     }
 
-    #[tool(description = "Delete a message, for everyone (your own recent messages to the chosen number) or just for you (any chat).")]
-    async fn delete_message(&self, Parameters(a): Parameters<DeleteArgs>) -> ToolResult {
-        if a.for_everyone {
-            self.allowed(&parse_jid(&a.chat)?)?;
-        }
+    #[tool(description = "Delete a message you sent to the chosen number, for everyone. WhatsApp only allows this for recent messages.")]
+    async fn delete_message(&self, Parameters(a): Parameters<OwnMessageArgs>) -> ToolResult {
+        self.allowed(&parse_jid(&a.chat)?)?;
         let client = self.client()?;
-        let (chat, _, sender, from_me, ts) = self.stored(&a.chat, &a.message_id)?;
-        let id = MessageId::new(&a.message_id).map_err(err)?;
-        let target = MessageRef::new(&chat, id, sender.as_ref(), from_me).map_err(err)?;
-        if a.for_everyone {
-            client.revoke_message(&target).await.map_err(err)?;
-        } else {
-            client
-                .chat_actions()
-                .delete_message_for_me(&target, false, Some(ts))
-                .await
-                .map_err(err)?;
+        let (chat, _, _, from_me, _) = self.stored(&a.chat, &a.message_id)?;
+        if !from_me {
+            return Err("You can only delete your own messages.".into());
         }
+        let id = MessageId::new(&a.message_id).map_err(err)?;
+        let target = MessageRef::new(&chat, id, None, true).map_err(err)?;
+        client.revoke_message(&target).await.map_err(err)?;
         self.shared.store.delete_message(&chat.to_non_ad_string(), &a.message_id);
         Ok("Message deleted.".into())
     }
@@ -559,66 +449,8 @@ impl WaMcp {
         let client = self.client()?;
         let (_, msg, _, _, _) = self.stored(&a.chat, &a.message_id)?;
         let res = client.forward_message(to, &msg).await.map_err(err)?;
-        Ok(format!("Forwarded. message_id={}", res.message_id.as_str()))
-    }
-
-    #[tool(description = "Mark a chat as read (value=true) or unread (value=false).")]
-    async fn mark_chat_read(&self, Parameters(a): Parameters<ChatFlagArgs>) -> ToolResult {
-        let client = self.client()?;
-        let jid = parse_jid(&a.chat)?;
-        client.chat_actions().mark_chat_as_read(&jid, a.value, None).await.map_err(err)?;
-        Ok("Done.".into())
-    }
-
-    #[tool(description = "Archive (value=true) or unarchive (value=false) a chat.")]
-    async fn archive_chat(&self, Parameters(a): Parameters<ChatFlagArgs>) -> ToolResult {
-        let client = self.client()?;
-        let jid = parse_jid(&a.chat)?;
-        if a.value {
-            client.chat_actions().archive_chat(&jid, None).await.map_err(err)?;
-        } else {
-            client.chat_actions().unarchive_chat(&jid, None).await.map_err(err)?;
-        }
-        self.shared.store.set_archived(&jid.to_non_ad_string(), a.value);
-        Ok("Done.".into())
-    }
-
-    #[tool(description = "Pin (value=true) or unpin (value=false) a chat.")]
-    async fn pin_chat(&self, Parameters(a): Parameters<ChatFlagArgs>) -> ToolResult {
-        let client = self.client()?;
-        let jid = parse_jid(&a.chat)?;
-        if a.value {
-            client.chat_actions().pin_chat(&jid).await.map_err(err)?;
-        } else {
-            client.chat_actions().unpin_chat(&jid).await.map_err(err)?;
-        }
-        Ok("Done.".into())
-    }
-
-    #[tool(description = "Mute or unmute a chat, optionally for a number of hours.")]
-    async fn mute_chat(&self, Parameters(a): Parameters<MuteArgs>) -> ToolResult {
-        let client = self.client()?;
-        let jid = parse_jid(&a.chat)?;
-        let actions = client.chat_actions();
-        match (a.mute, a.hours) {
-            (false, _) => actions.unmute_chat(&jid).await,
-            (true, None) => actions.mute_chat(&jid).await,
-            (true, Some(h)) => {
-                let until = (chrono::Utc::now() + chrono::Duration::hours(h as i64)).timestamp_millis();
-                actions.mute_chat_until(&jid, until).await
-            }
-        }
-        .map_err(err)?;
-        Ok("Done.".into())
-    }
-
-    #[tool(description = "Delete a whole chat from this account (and from the local history).")]
-    async fn delete_chat(&self, Parameters(a): Parameters<ChatArgs>) -> ToolResult {
-        let client = self.client()?;
-        let jid = parse_jid(&a.chat)?;
-        client.chat_actions().delete_chat(&jid, false, None).await.map_err(err)?;
-        self.shared.store.delete_chat(&jid.to_non_ad_string());
-        Ok("Chat deleted.".into())
+        self.remember_sent(&res.to, res.message_id.as_str(), &res.message);
+        Ok(format!("Forwarded. message_id={} chat={}", res.message_id.as_str(), res.to))
     }
 
     #[tool(description = "Show 'typing…' or 'recording audio…' to the chosen number, or clear it with 'paused'.")]
@@ -636,82 +468,6 @@ impl WaMcp {
         Ok("Done.".into())
     }
 
-    #[tool(description = "Appear online or offline.")]
-    async fn set_presence(&self, Parameters(a): Parameters<PresenceArgs>) -> ToolResult {
-        let client = self.client()?;
-        if a.online {
-            client.presence().set_available().await.map_err(err)?;
-        } else {
-            client.presence().set_unavailable().await.map_err(err)?;
-        }
-        Ok("Done.".into())
-    }
-
-    #[tool(description = "List the groups this account is in.")]
-    async fn list_groups(&self) -> ToolResult {
-        let client = self.client()?;
-        let groups = client.groups().list_participating().await.map_err(err)?;
-        let list: Vec<_> = groups
-            .iter()
-            .map(|g| serde_json::json!({ "jid": g.id.to_string(), "name": g.subject }))
-            .collect();
-        json(&list)
-    }
-
-    #[tool(description = "Group details: name, description, participants and admins.")]
-    async fn get_group_info(&self, Parameters(a): Parameters<GroupArgs>) -> ToolResult {
-        let client = self.client()?;
-        let jid = parse_jid(&a.group)?;
-        let meta = client.groups().fetch_metadata(&jid).await.map_err(err)?;
-        Ok(format!("{meta:#?}"))
-    }
-
-    #[tool(description = "Get (or reset) a group's invite link.")]
-    async fn get_group_invite_link(&self, Parameters(a): Parameters<InviteLinkArgs>) -> ToolResult {
-        let client = self.client()?;
-        let group = parse_jid(&a.group)?;
-        client.groups().get_invite_link(group, a.reset.unwrap_or(false)).await.map_err(err)
-    }
-
-    #[tool(description = "Leave a group.")]
-    async fn leave_group(&self, Parameters(a): Parameters<GroupArgs>) -> ToolResult {
-        let client = self.client()?;
-        client.groups().leave(parse_jid(&a.group)?).await.map_err(err)?;
-        Ok("Left the group.".into())
-    }
-
-    #[tool(description = "Block or unblock a contact.")]
-    async fn block_contact(&self, Parameters(a): Parameters<BlockArgs>) -> ToolResult {
-        let client = self.client()?;
-        let jid = parse_jid(&a.contact)?;
-        if a.block {
-            client.blocking().block(&jid).await.map_err(err)?;
-        } else {
-            client.blocking().unblock(&jid).await.map_err(err)?;
-        }
-        Ok("Done.".into())
-    }
-
-    #[tool(description = "List blocked contacts.")]
-    async fn get_blocklist(&self) -> ToolResult {
-        let client = self.client()?;
-        let list = client.blocking().get_blocklist().await.map_err(err)?;
-        Ok(format!("{list:#?}"))
-    }
-
-    #[tool(description = "Change this account's 'About' text.")]
-    async fn set_about(&self, Parameters(a): Parameters<TextArgs>) -> ToolResult {
-        let client = self.client()?;
-        client.profile().set_status_text(&a.text).await.map_err(err)?;
-        Ok("About updated.".into())
-    }
-
-    #[tool(description = "Change this account's display name.")]
-    async fn set_display_name(&self, Parameters(a): Parameters<TextArgs>) -> ToolResult {
-        let client = self.client()?;
-        let outcome = client.profile().set_push_name(&a.text).await.map_err(err)?;
-        Ok(format!("Display name updated ({outcome:?})."))
-    }
 }
 
 #[tool_handler]
@@ -800,6 +556,18 @@ mod tests {
 
     const A: &str = "447700900123";
     const B: &str = "447700900456@s.whatsapp.net";
+
+    /// The page people read before they install it lists every tool, and no other.
+    #[test]
+    fn the_readme_lists_the_tools() {
+        let table = include_str!("../README.md").split("## What your agent can do").nth(1).unwrap();
+        let table = table.split("### ").next().unwrap();
+        let mut listed: Vec<_> = table.split('`').skip(1).step_by(2).map(String::from).collect();
+        let mut tools: Vec<_> = WaMcp::tool_router().list_all().iter().map(|t| t.name.to_string()).collect();
+        listed.sort();
+        tools.sort();
+        assert_eq!(listed, tools);
+    }
 
     #[test]
     fn international_forms_match() {

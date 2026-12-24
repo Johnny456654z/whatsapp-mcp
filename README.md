@@ -133,21 +133,17 @@ No landscape is drawn in advance. Each time the window opens, the app rolls a cl
 
 | | Tools |
 |:--|:--|
-| **Guide** | `get_guide` |
-| **Listen** | `wait_for_message` |
-| **Read** | `get_status` `list_chats` `get_messages` `search_messages` `search_contacts` |
-| **Send** | `send_text` `send_file` `send_location` `send_poll` `forward_message` |
-| **Messages** | `react_to_message` `edit_message` `delete_message` `download_media` |
-| **Chats** | `mark_chat_read` `archive_chat` `pin_chat` `mute_chat` `delete_chat` `send_typing` `set_presence` |
-| **Contacts** | `check_whatsapp_numbers` `get_user_info` `block_contact` `get_blocklist` |
-| **Groups** | `list_groups` `get_group_info` `get_group_invite_link` `leave_group` |
-| **Profile** | `set_about` `set_display_name` |
+| **Start** | `get_guide` `get_status` |
+| **Talk** | `wait_for_message` `send_text` `send_typing` |
+| **Read** | `list_chats` `get_messages` `search_messages` `search_contacts` `download_media` |
+| **Send** | `send_file` `send_location` `forward_message` |
+| **Change** | `react_to_message` `edit_message` `delete_message` |
 
 ### The one-number lock
 
-Messages, files, locations, polls, reactions, edits, deletes for everyone, forwards and "typing…" only go to the number you chose, whatever your agent is asked. No tool can change it. The app asks for it every time you link a phone, and sending stays off until you choose one.
+Your agent can **read** every chat the app has, but **write** to one number only: the one you chose. Texts, files, locations, forwards, reactions, edits, deletes and "typing…" are refused everywhere else, whatever your agent is asked. It can edit and delete only its own messages. It has no tools to change your groups, contacts, profile or other chats.
 
-Reading isn't limited: your agent can read every chat the app has. The number is saved in `config.json`, so a program that can edit your files can change it there.
+No tool can change the number. The app asks for it every time you link a phone, and sending stays off until you choose one. It is saved in `config.json`, so a program that can edit your files can change it there.
 
 ### Chat history
 

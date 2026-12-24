@@ -307,12 +307,6 @@ impl Store {
         self.upsert_chat(jid, None, None, None, Some(archived));
     }
 
-    pub fn delete_chat(&self, jid: &str) {
-        let c = self.conn();
-        let _ = c.execute("DELETE FROM messages WHERE chat_jid=?1", params![jid]);
-        let _ = c.execute("DELETE FROM chats WHERE jid=?1", params![jid]);
-    }
-
     pub fn delete_message(&self, chat_jid: &str, id: &str) {
         let _ = self.conn().execute(
             "DELETE FROM messages WHERE chat_jid=?1 AND id=?2",
