@@ -72,7 +72,7 @@ struct GetMessagesArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct WaitArgs {
-    /// Only messages after this number: pass the `after` of the last answer, so
+    /// Only messages after this number: pass the `after` of the last result, so
     /// that nothing written in between is missed. Leave out the first time.
     after: Option<u64>,
     /// How long to wait at most (default 50, up to 600). Stay below your own time limit for tools.
@@ -109,7 +109,7 @@ struct JidsArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct SendTextArgs {
-    /// Recipient: phone number (international format), user JID or group JID.
+    /// The chosen number, in international format.
     to: String,
     text: String,
     /// Id of a message in this chat to answer, like swiping on it (optional).
@@ -118,7 +118,7 @@ struct SendTextArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct SendFileArgs {
-    /// Recipient: phone number, user JID or group JID.
+    /// The chosen number, in international format.
     to: String,
     /// Absolute path of a local file to send.
     path: String,
@@ -129,6 +129,7 @@ struct SendFileArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct SendLocationArgs {
+    /// The chosen number, in international format.
     to: String,
     latitude: f64,
     longitude: f64,
@@ -138,6 +139,7 @@ struct SendLocationArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct SendPollArgs {
+    /// The chosen number, in international format.
     to: String,
     question: String,
     options: Vec<String>,
@@ -147,7 +149,7 @@ struct SendPollArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct MessageArgs {
-    /// Chat JID the message is in.
+    /// The message's chat: its jid or phone number.
     chat: String,
     /// Message id (from get_messages / search_messages).
     message_id: String,
@@ -155,6 +157,7 @@ struct MessageArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct ReactArgs {
+    /// The chosen number, or the message's chat.
     chat: String,
     message_id: String,
     /// Emoji to react with; empty string removes your reaction.
@@ -163,6 +166,7 @@ struct ReactArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct EditArgs {
+    /// The chosen number, or the message's chat.
     chat: String,
     /// Id of a message you sent.
     message_id: String,
@@ -181,7 +185,7 @@ struct DeleteArgs {
 struct ForwardArgs {
     chat: String,
     message_id: String,
-    /// Where to forward it.
+    /// The chosen number, in international format.
     to: String,
 }
 
@@ -208,6 +212,7 @@ struct MuteArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct TypingArgs {
+    /// The chosen number, in international format.
     chat: String,
     /// "typing", "recording" or "paused".
     state: String,
@@ -317,11 +322,14 @@ impl WaMcp {
 
     /// Look up a stored message and build what's needed to target it.
     fn stored(&self, chat: &str, id: &str) -> Result<(Jid, wa::Message, Option<Jid>, bool, i64), String> {
-        let chat_jid = parse_jid(chat)?;
-        let (msg, sender, from_me, ts) = self
-            .shared
-            .store
-            .raw_message(&chat_jid.to_non_ad_string(), id)
+        let asked = parse_jid(chat)?.to_non_ad_string();
+        let store = &self.shared.store;
+        // The same chat can be stored under the number and under the private id.
+        let mut chats = store.linked_jids(&asked);
+        chats.insert(0, asked);
+        let (chat_jid, (msg, sender, from_me, ts)) = chats
+            .iter()
+            .find_map(|c| Some((c.parse::<Jid>().ok()?, store.raw_message(c, id)?)))
             .ok_or_else(|| format!("No stored message {id} in {chat}. Use get_messages to find ids."))?;
         let sender_jid = if from_me { None } else { sender.parse::<Jid>().ok() };
         Ok((chat_jid, msg, sender_jid, from_me, ts))
@@ -352,7 +360,7 @@ impl WaMcp {
         ))
     }
 
-    #[tool(description = "Read messages from one chat, oldest first. Page back with before_unix.")]
+    #[tool(description = "Read messages from one chat, oldest first. Page back with before_unix. edited: true means the text is the new one; kind deleted means it was taken back.")]
     async fn get_messages(&self, Parameters(a): Parameters<GetMessagesArgs>) -> ToolResult {
         let jid = parse_jid(&a.chat)?;
         json(&self.shared.store.get_messages(&jid.to_non_ad_string(), a.limit.unwrap_or(50), a.before_unix))
@@ -397,7 +405,7 @@ impl WaMcp {
         Ok(format!("{res:#?}"))
     }
 
-    #[tool(description = "Send a text message to a person (phone number or JID) or a group JID.")]
+    #[tool(description = "Send a text message to the number chosen in the app. Give reply_to to answer one message, like swiping on it.")]
     async fn send_text(&self, Parameters(a): Parameters<SendTextArgs>) -> ToolResult {
         let Some(id) = a.reply_to else {
             return self.send(&a.to, wa::Message::text(a.text)).await;
@@ -408,7 +416,7 @@ impl WaMcp {
         self.send(&a.to, wa::Message::text_with_context(a.text, quote)).await
     }
 
-    #[tool(description = "Send a local file as an image, video, audio, voice note or document (picked from the extension unless send_as is given).")]
+    #[tool(description = "Send a local file to the chosen number as an image, video, audio, voice note or document (picked from the extension unless send_as is given).")]
     async fn send_file(&self, Parameters(a): Parameters<SendFileArgs>) -> ToolResult {
         self.allowed(&parse_jid(&a.to)?)?;
         let client = self.client()?;
@@ -430,7 +438,7 @@ impl WaMcp {
         self.send(&a.to, message).await
     }
 
-    #[tool(description = "Send a location pin.")]
+    #[tool(description = "Send a location pin to the chosen number.")]
     async fn send_location(&self, Parameters(a): Parameters<SendLocationArgs>) -> ToolResult {
         let mut loc = wa::message::LocationMessage::default();
         loc.degrees_latitude = Some(a.latitude);
@@ -442,7 +450,7 @@ impl WaMcp {
         self.send(&a.to, m).await
     }
 
-    #[tool(description = "Create a poll in a chat.")]
+    #[tool(description = "Send a poll to the chosen number.")]
     async fn send_poll(&self, Parameters(a): Parameters<SendPollArgs>) -> ToolResult {
         let jid = parse_jid(&a.to)?;
         self.allowed(&jid)?;
@@ -471,7 +479,7 @@ impl WaMcp {
         Ok(format!("Saved {} bytes to {}", bytes.len(), file.display()))
     }
 
-    #[tool(description = "React to a message with an emoji (empty emoji removes the reaction).")]
+    #[tool(description = "React to a message in the chosen number's chat with an emoji (empty emoji removes the reaction).")]
     async fn react_to_message(&self, Parameters(a): Parameters<ReactArgs>) -> ToolResult {
         self.allowed(&parse_jid(&a.chat)?)?;
         let client = self.client()?;
@@ -482,7 +490,7 @@ impl WaMcp {
         Ok("Reaction sent.".into())
     }
 
-    #[tool(description = "Edit the text of a message you sent.")]
+    #[tool(description = "Edit the text of a message you sent to the chosen number.")]
     async fn edit_message(&self, Parameters(a): Parameters<EditArgs>) -> ToolResult {
         self.allowed(&parse_jid(&a.chat)?)?;
         let client = self.client()?;
@@ -500,7 +508,7 @@ impl WaMcp {
         Ok("Message edited.".into())
     }
 
-    #[tool(description = "Delete a message, for everyone (your own recent messages) or just for you.")]
+    #[tool(description = "Delete a message, for everyone (your own recent messages to the chosen number) or just for you (any chat).")]
     async fn delete_message(&self, Parameters(a): Parameters<DeleteArgs>) -> ToolResult {
         if a.for_everyone {
             self.allowed(&parse_jid(&a.chat)?)?;
@@ -522,7 +530,7 @@ impl WaMcp {
         Ok("Message deleted.".into())
     }
 
-    #[tool(description = "Forward a stored message to another chat.")]
+    #[tool(description = "Forward a stored message from any chat to the chosen number.")]
     async fn forward_message(&self, Parameters(a): Parameters<ForwardArgs>) -> ToolResult {
         let to = parse_jid(&a.to)?;
         self.allowed(&to)?;
@@ -591,7 +599,7 @@ impl WaMcp {
         Ok("Chat deleted.".into())
     }
 
-    #[tool(description = "Show 'typing…' or 'recording audio…' in a chat, or clear it with 'paused'.")]
+    #[tool(description = "Show 'typing…' or 'recording audio…' to the chosen number, or clear it with 'paused'.")]
     async fn send_typing(&self, Parameters(a): Parameters<TypingArgs>) -> ToolResult {
         let jid = parse_jid(&a.chat)?;
         self.allowed(&jid)?;
@@ -697,7 +705,7 @@ impl ServerHandler for WaMcp {
                 "Tools for the user's linked WhatsApp account. Chats and messages come from a local history the app keeps. \
                  {lock} The user may switch it later; get_status always shows the current one. \
                  Messages, files, locations, polls, reactions, edits, deletes for everyone, forwards and typing indicators to any \
-                 other person or any group are refused by the server, and group-editing tools are not available. If the user asks to \
+                 other person or any group are refused by the server, and a group can't be edited, only left or given a new invite link. If the user asks to \
                  message anyone else, tell them they can switch the number in the app's settings; don't change it for them and don't \
                  look for a workaround. Reading chats is not limited. Ask the user before sending, deleting, or changing anything on \
                  their account unless they already told you exactly what to send. {}",

@@ -1,6 +1,6 @@
 [package]
 name = "whatsapp-mcp"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 description = "Desktop app that links WhatsApp and serves it to any AI agent over MCP"
 license = "MIT"

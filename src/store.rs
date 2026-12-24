@@ -37,6 +37,9 @@ pub struct MessageRow {
     /// The text was changed after it was sent; this is the new one.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
+    /// Passed on from another chat, so not the sender's own words.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forwarded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<ReplyTo>,
 }
@@ -79,6 +82,10 @@ fn target(msg: &wa::Message) -> Option<(&str, Option<&wa::Message>)> {
     }
     let context = msg.context_info()?;
     Some((context.stanza_id.as_deref()?, context.quoted_message.as_option()))
+}
+
+pub fn forwarded(msg: &wa::Message) -> bool {
+    msg.context_info().and_then(|c| c.is_forwarded) == Some(true)
 }
 
 /// What a message does to an earlier one, by that one's id.
@@ -364,6 +371,7 @@ impl Store {
                 kind: r.get(6)?,
                 text: r.get(7)?,
                 edited: r.get::<_, i64>(9)? != 0,
+                forwarded: false,
                 reply_to: None,
             }, r.get(8)?))
         })
@@ -372,6 +380,7 @@ impl Store {
         rows.into_iter()
             .map(|(mut row, raw)| {
                 let msg = raw.and_then(|raw| wa::Message::decode_from_slice(&raw).ok());
+                row.forwarded = msg.as_ref().is_some_and(forwarded);
                 row.reply_to = msg.and_then(|m| Self::find_target(&c, &m));
                 row
             })
@@ -412,22 +421,22 @@ impl Store {
     /// Newest-last page of a chat. `before_ts` pages further back.
     pub fn get_messages(&self, chat_jid: &str, limit: i64, before_ts: Option<i64>) -> Vec<MessageRow> {
         let sql = format!(
-            "SELECT * FROM (SELECT {} FROM messages m WHERE m.chat_jid=?1 AND m.ts < ?2
+            "SELECT * FROM (SELECT {} FROM messages m WHERE m.chat_jid IN (SELECT value FROM json_each(?1)) AND m.ts < ?2
              ORDER BY m.ts DESC LIMIT ?3) ORDER BY 6 ASC",
             Self::MSG_COLS
         );
         let before = before_ts.unwrap_or(i64::MAX);
-        self.message_rows(&sql, &[&chat_jid, &before, &limit])
+        self.message_rows(&sql, &[&self.same_chat(chat_jid), &before, &limit])
     }
 
     pub fn search_messages(&self, query: &str, chat_jid: Option<&str>, limit: i64) -> Vec<MessageRow> {
         let sql = format!(
-            "SELECT {} FROM messages m WHERE m.text LIKE ?1 AND (?2 IS NULL OR m.chat_jid=?2)
+            "SELECT {} FROM messages m WHERE m.text LIKE ?1 AND (?2 IS NULL OR m.chat_jid IN (SELECT value FROM json_each(?2)))
              ORDER BY m.ts DESC LIMIT ?3",
             Self::MSG_COLS
         );
         let like = format!("%{query}%");
-        self.message_rows(&sql, &[&like, &chat_jid, &limit])
+        self.message_rows(&sql, &[&like, &chat_jid.map(|c| self.same_chat(c)), &limit])
     }
 
     pub fn search_contacts(&self, query: &str, limit: i64) -> Vec<ContactRow> {
@@ -464,6 +473,14 @@ impl Store {
         stmt.query_map(params![jid], |r| r.get::<_, String>(0))
             .map(|rows| rows.flatten().collect())
             .unwrap_or_default()
+    }
+
+    /// Every id one chat is stored under, as a JSON list. What a person writes
+    /// often comes under a private id, the answers go to the phone number.
+    fn same_chat(&self, jid: &str) -> String {
+        let mut ids = self.linked_jids(jid);
+        ids.push(jid.to_string());
+        serde_json::json!(ids).to_string()
     }
 
     /// The stored message (decoded proto), its sender and from_me flag.

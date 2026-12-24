@@ -74,7 +74,7 @@ It writes to the number you chose, and you answer from that phone like in any ot
 - **Keep three things running:** the PC, the app and the agent's session.
 - **The chosen number has to be another WhatsApp account** than the one you linked, such as your own phone when the app has the spare number.
 
-Whoever holds that phone can talk to your agent, so the app tells agents to ask in their own window before anything destructive, public, costly or secret.
+Whoever holds that phone can talk to your agent, so keep it locked, and say *stop* when you're done.
 
 <details>
 <summary><b>How it works, for scripts and agent builders</b></summary>
@@ -90,7 +90,7 @@ curl.exe -sN http://127.0.0.1:8765/listen
 {"n":1798000012345,"chat":"447700900123@s.whatsapp.net","id":"3EB0…","kind":"text","text":"hi"}
 ```
 
-If you swiped on a message to answer it, or reacted to one, the line also has a `reply_to` with that message. If you edit or delete one, a line of kind `edited` or `deleted` comes with the `id` of that message, so the agent doesn't act on words you took back.
+If you swiped on a message to answer it, or reacted to one, the line also has a `reply_to` with that message. If you edit or delete one, a line of kind `edited` or `deleted` comes with the `id` of that message, so the agent doesn't act on words you took back. Text you passed on from another chat has `"forwarded": true`.
 
 It ends when the app closes. Start it before your agent says hello, and start it again with `?after=<last n>` to get what arrived in between. The app keeps the last 200 messages for this, also when it restarts.
 
