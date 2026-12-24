@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// GitHub repo that publishes releases for the weekly self-update.
+/// GitHub repo that publishes releases for the daily self-update.
 /// Leave either empty to turn updates off ("updates not configured").
 pub const UPDATE_REPO_OWNER: &str = "Johnny456654z";
 pub const UPDATE_REPO_NAME: &str = "whatsapp-mcp";

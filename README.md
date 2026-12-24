@@ -26,7 +26,7 @@
 - **Talk both ways.** Tell your agent *"talk to me on WhatsApp"* and carry on from your phone.
 - **One number.** Your agent can only message the number you choose. The app refuses everything else.
 - **Light.** In the tray there is no window in memory and almost nothing on the graphics card.
-- **Up to date.** It checks for a new version every week and replaces itself.
+- **Up to date.** It checks for a new version every day and replaces itself.
 
 ## Get started
 
@@ -188,7 +188,7 @@ git tag v0.2.0
 git push origin main v0.2.0
 ```
 
-GitHub Actions tests, builds and publishes it, and installed copies pick it up within a week. If you fork this, set `UPDATE_REPO_OWNER` and `UPDATE_REPO_NAME` in [`src/config.rs`](src/config.rs) to your own public repo.
+GitHub Actions tests, builds and publishes it, and installed copies pick it up within a day. If you fork this, set `UPDATE_REPO_OWNER` and `UPDATE_REPO_NAME` in [`src/config.rs`](src/config.rs) to your own public repo.
 
 </details>
 

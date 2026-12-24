@@ -1,55 +1,76 @@
-//! Weekly self-update from GitHub Releases.
+//! Daily self-update from GitHub Releases.
 //!
 //! self_update uses blocking HTTP, so this runs on plain OS threads, never
 //! on the tokio runtime.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tracing::{info, warn};
 
 use crate::config::{self, Config};
 use crate::wa::{Command, Shared};
 
-const CHECK_EVERY: chrono::Duration = chrono::Duration::days(7);
-/// How often the background thread wakes to see whether a check is due.
-const WAKE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const CHECK_EVERY: chrono::Duration = chrono::Duration::hours(24);
+/// How long to wait after a check that failed, for example without internet.
+const RETRY_EVERY: chrono::Duration = chrono::Duration::hours(1);
+/// How often the background thread looks at the clock. A sleeping PC stops
+/// this wait but not the clock, so it has to be short.
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+
+/// True while a check runs, so that a second one can't start next to it.
+static CHECKING: AtomicBool = AtomicBool::new(false);
 
 /// Keep these short: the settings row shows the version in front of them and
 /// has room for about 35 letters in all.
 fn set_info(shared: &Shared, text: impl Into<String>) {
-    *shared.update_info.lock().unwrap() = text.into();
-    shared.repaint();
+    let text = text.into();
+    let old = std::mem::replace(&mut *shared.update_info.lock().unwrap(), text.clone());
+    if old != text {
+        shared.repaint();
+    }
 }
 
-fn show_next_check(shared: &Shared, last: chrono::DateTime<Utc>) {
-    let next = (last + CHECK_EVERY).with_timezone(&chrono::Local);
-    set_info(shared, format!("Next check {}", next.format("%-d %b")));
+/// How long until the next check is due, by the real clock: the time the app
+/// was closed or the PC slept counts too. `None` means it is due now.
+fn time_left(last: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<chrono::Duration> {
+    let left = last? + CHECK_EVERY - now;
+    // More than a whole wait means the PC's clock was set back.
+    (left > chrono::Duration::zero() && left <= CHECK_EVERY).then_some(left)
 }
 
-/// Background thread: checks on start-up if the last check is a week old,
-/// then re-checks every few hours whether another week has passed.
-pub fn spawn_weekly(shared: Arc<Shared>) {
+fn next_check(left: chrono::Duration) -> String {
+    // Rounded up: with minutes to go it is still "1 hour".
+    match (left.num_minutes() + 59) / 60 {
+        ..=1 => "Next check in 1 hour".into(),
+        hours => format!("Next check in {hours} hours"),
+    }
+}
+
+/// Background thread: checks for a new version once a day and shows how long
+/// it is until the next time.
+pub fn spawn_daily(shared: Arc<Shared>) {
     std::thread::spawn(move || {
-        if let Some(t) = Config::load().last_update_check.filter(|t| Utc::now() - *t < CHECK_EVERY) {
-            show_next_check(&shared, t);
+        if !config::updates_configured() {
+            set_info(&shared, "Not set up yet");
+            return;
         }
-        // Let the app settle (and WhatsApp connect) first.
-        std::thread::sleep(Duration::from_secs(30));
+        // Let the app settle (and WhatsApp connect) before the first check.
+        let mut not_before = Utc::now() + chrono::Duration::seconds(30);
         loop {
-            let cfg = Config::load();
-            let due = cfg
-                .last_update_check
-                .is_none_or(|t| Utc::now() - t >= CHECK_EVERY);
-            if !config::updates_configured() {
-                set_info(&shared, "Not set up yet");
-            } else if due {
+            let now = Utc::now();
+            if let Some(left) = time_left(Config::load().last_update_check, now) {
+                if !CHECKING.load(Ordering::SeqCst) {
+                    set_info(&shared, next_check(left));
+                }
+            } else if now >= not_before || not_before - now > RETRY_EVERY {
                 run_check(&shared);
-            } else if let Some(t) = cfg.last_update_check {
-                show_next_check(&shared, t);
+                not_before = Utc::now() + RETRY_EVERY;
             }
-            std::thread::sleep(WAKE_EVERY);
+            let wait = (not_before - Utc::now()).to_std().unwrap_or(LOOK_EVERY);
+            std::thread::sleep(wait.clamp(Duration::from_secs(1), LOOK_EVERY));
         }
     });
 }
@@ -66,6 +87,14 @@ pub fn check_now(shared: Arc<Shared>) {
 }
 
 fn run_check(shared: &Arc<Shared>) {
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    check(shared);
+    CHECKING.store(false, Ordering::SeqCst);
+}
+
+fn check(shared: &Arc<Shared>) {
     set_info(shared, "Checking…");
     let result = self_update::backends::github::Update::configure()
         .repo_owner(config::UPDATE_REPO_OWNER)
@@ -96,7 +125,7 @@ fn run_check(shared: &Arc<Shared>) {
             }
         }
         Err(e) => {
-            // Leave last_update_check alone so the next wake retries.
+            // Leave last_update_check alone, so it is tried again.
             warn!("update check failed: {e}");
             set_info(shared, "Couldn't check, try again");
         }
@@ -118,4 +147,31 @@ fn restart(shared: &Shared) {
         let _ = cmd.spawn();
     }
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_check, time_left};
+    use chrono::{Duration, Utc};
+
+    #[test]
+    fn hours_until_the_next_check() {
+        assert_eq!(next_check(Duration::hours(24)), "Next check in 24 hours");
+        assert_eq!(next_check(Duration::minutes(61)), "Next check in 2 hours");
+        assert_eq!(next_check(Duration::minutes(60)), "Next check in 1 hour");
+        assert_eq!(next_check(Duration::minutes(5)), "Next check in 1 hour");
+    }
+
+    #[test]
+    fn a_check_is_due_after_a_day_on_the_real_clock() {
+        let now = Utc::now();
+        let ago = |hours| Some(now - Duration::hours(hours));
+        assert_eq!(time_left(ago(0), now), Some(Duration::hours(24)));
+        assert_eq!(time_left(ago(20), now), Some(Duration::hours(4)));
+        assert_eq!(time_left(ago(24), now), None);
+        assert_eq!(time_left(ago(500), now), None);
+        assert_eq!(time_left(None, now), None);
+        // The clock was set back.
+        assert_eq!(time_left(ago(-3), now), None);
+    }
 }

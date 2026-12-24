@@ -1,5 +1,5 @@
 # Push a tag like v0.2.0 (matching Cargo.toml's version) to publish a
-# release. Installed apps pick it up within a week (or on "Check now").
+# release. Installed apps pick it up within a day (or on "Check now").
 name: release
 
 on:

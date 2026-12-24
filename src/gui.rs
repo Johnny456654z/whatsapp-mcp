@@ -899,7 +899,7 @@ impl App {
         }
 
         let info = self.shared.update_info.lock().unwrap().clone();
-        let info = if info.is_empty() { "Checks every week".to_string() } else { info };
+        let info = if info.is_empty() { "Checks every day".to_string() } else { info };
         let version = format!("v{} · {info}", env!("CARGO_PKG_VERSION"));
         let rows = [
             (glyph::POWER, "Start with Windows", "Opens in the tray", End::Switch(self.autostart)),

@@ -123,7 +123,7 @@ fn main() {
             *shared.mcp.lock().unwrap() = McpStatus::Listening(port);
             rt.spawn(mcp::serve(shared.clone(), listener));
             rt.spawn(wa::supervisor(shared.clone(), rx));
-            updater::spawn_weekly(shared.clone());
+            updater::spawn_daily(shared.clone());
             autostart::follow_this_exe();
         }
         Err(e) => {
