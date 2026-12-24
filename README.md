@@ -79,7 +79,15 @@ Whoever holds that phone can talk to your agent, so keep it locked, and say *sto
 <details>
 <summary><b>How it works, for scripts and agent builders</b></summary>
 
-**A command that wakes the agent.** This request stays open and prints one line of JSON for each message from the chosen number. It suits agents that can watch a background command.
+**The guide.** Every agent gets it when it connects, and can read it again with `get_guide`.
+
+**A command that ends when you write.** It suits agents that are woken when a background command ends. It can wait for days, and connects again by itself if the app restarts. `after` is the number of the last message the agent has seen; `wait_for_message` with `seconds` 0 gives the first one.
+
+```
+curl.exe -sN --retry 99999 --retry-delay 5 --retry-all-errors "http://127.0.0.1:8765/listen?once=true&after=1798000000000"
+```
+
+**A command that keeps running.** Without `once`, the request stays open and prints one line of JSON for each message from the chosen number.
 
 ```
 curl.exe -sN http://127.0.0.1:8765/listen
@@ -125,6 +133,7 @@ No landscape is drawn in advance. Each time the window opens, the app rolls a cl
 
 | | Tools |
 |:--|:--|
+| **Guide** | `get_guide` |
 | **Listen** | `wait_for_message` |
 | **Read** | `get_status` `list_chats` `get_messages` `search_messages` `search_contacts` |
 | **Send** | `send_text` `send_file` `send_location` `send_poll` `forward_message` |

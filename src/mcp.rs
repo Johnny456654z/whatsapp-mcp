@@ -304,6 +304,23 @@ impl WaMcp {
         Ok(format!("Sent. message_id={} chat={}", res.message_id.as_str(), res.to))
     }
 
+    /// What every agent gets when it connects, and again from `get_guide`.
+    fn guide(&self) -> String {
+        let lock = match self.shared.recipient() {
+            Some(d) => format!("SENDING IS LOCKED TO ONE NUMBER, chosen by the user in the app: +{d}."),
+            None => "SENDING IS OFF: the user has not chosen a number in the app yet.".to_string(),
+        };
+        format!(
+            "Tools for the user's linked WhatsApp account. Chats and messages come from a local history the app keeps. \
+             {lock} The user may switch it later; get_status always shows the current one. \
+             Nothing can be sent, forwarded, edited or deleted for everyone in any other chat or group: the server refuses it. A group \
+             can only be left or given a new invite link. If the user asks to message anyone else, tell them they can switch the number \
+             in the app's settings; don't change it for them and don't look for a workaround. Reading chats is not limited. Ask the user before sending, deleting, or changing anything on \
+             their account unless they already told you exactly what to send. Read this again at any time with get_guide.\n\n{}",
+            crate::inbox::guide(self.port())
+        )
+    }
+
     /// What makes a message an answer to message `id` of `chat`.
     fn quote(&self, chat: &str, id: &str) -> Result<wa::ContextInfo, String> {
         let store = &self.shared.store;
@@ -338,6 +355,11 @@ impl WaMcp {
 
 #[tool_router]
 impl WaMcp {
+    #[tool(description = "How to use these tools and how to talk with the user on WhatsApp. Read it before you do either, unless you already have it.")]
+    async fn get_guide(&self) -> ToolResult {
+        Ok(self.guide())
+    }
+
     #[tool(description = "Connection status of the linked WhatsApp account, its phone number, the one number sending is locked to (null = sending is off), and how many chats/messages are stored locally.")]
     async fn get_status(&self) -> ToolResult {
         let (chats, messages) = self.shared.store.counts();
@@ -695,22 +717,9 @@ impl WaMcp {
 #[tool_handler]
 impl ServerHandler for WaMcp {
     fn get_info(&self) -> ServerConfig {
-        let lock = match self.shared.recipient() {
-            Some(d) => format!("SENDING IS LOCKED TO ONE NUMBER, chosen by the user in the app: +{d}."),
-            None => "SENDING IS OFF: the user has not chosen a number in the app yet.".to_string(),
-        };
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("whatsapp", env!("CARGO_PKG_VERSION")))
-            .with_instructions(format!(
-                "Tools for the user's linked WhatsApp account. Chats and messages come from a local history the app keeps. \
-                 {lock} The user may switch it later; get_status always shows the current one. \
-                 Messages, files, locations, polls, reactions, edits, deletes for everyone, forwards and typing indicators to any \
-                 other person or any group are refused by the server, and a group can't be edited, only left or given a new invite link. If the user asks to \
-                 message anyone else, tell them they can switch the number in the app's settings; don't change it for them and don't \
-                 look for a workaround. Reading chats is not limited. Ask the user before sending, deleting, or changing anything on \
-                 their account unless they already told you exactly what to send. {}",
-                crate::inbox::guide(self.port())
-            ))
+            .with_instructions(self.guide())
     }
 }
 
